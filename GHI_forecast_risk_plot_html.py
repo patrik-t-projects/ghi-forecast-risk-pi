@@ -7,7 +7,20 @@ import requests
 from PV_forecast_uncertainty_functions import choose_f0, limits_for_f0
 from GHI_forecast_risk_functions import fill_model_gaps_with_backup_model, compute_future_quantile_error_band
 from GHI_forecast_risk_Fit_Performance import build_risk_feature_dataframe, fit_risk_score_from_features
-from config import DATA_DIR, DOWNLOADS_DIR, REPORTS_DIR, maybe_open_browser
+from config import (
+    DATA_DIR,
+    DOWNLOADS_DIR,
+    REPORTS_DIR,
+    GHI_THRESHOLD,
+    MIN_SAMPLES,
+    NONNEGATIVE_WEIGHTS,
+    QUANTILE,
+    RISK_WINDOW,
+    TOP_QUANTILE,
+    TOP_RISK_PENALTY_WEIGHT,
+    USE_RANK_FEATURES,
+    maybe_open_browser,
+)
 
 
 # =========================
@@ -21,10 +34,10 @@ INCLUDE_SCATTERPLOTS = globals().get("INCLUDE_SCATTERPLOTS", True)
 OUTPUT_SUFFIX = globals().get("OUTPUT_SUFFIX", "")
 OPEN_BROWSER = globals().get("OPEN_BROWSER", True)
 
-GHI_threshold = 1
-risk_window=0.1
-quantile=0.95
-min_samples=5
+GHI_threshold = GHI_THRESHOLD
+risk_window = RISK_WINDOW
+quantile = QUANTILE
+min_samples = MIN_SAMPLES
 
 TRACKING_DIR = REPORTS_DIR
 TRACKING_DIR.mkdir(parents=True, exist_ok=True)
@@ -1214,8 +1227,9 @@ def run_flat_report_csv_workflow():
     yL_max = float(y_left_values.max()) if not y_left_values.empty else 1.0
     yR_min = float(y_right_values.min()) if not y_right_values.empty else -1.0
     yR_max = float(y_right_values.max()) if not y_right_values.empty else 1.0
-    yL_pad = max(1.0, (yL_max - yL_min) * 0.08)
-    yR_pad = max(1.0, (yR_max - yR_min) * 0.08)
+    f0 = choose_f0(yL_min, yL_max, yR_min, yR_max, marginL=1.05, marginR=1.05, wL=0.8, wR=1.2)
+    yL_min, yL_max, _ = limits_for_f0(yL_min, yL_max, f0, margin=1.05)
+    yR_min, yR_max, _ = limits_for_f0(yR_min, yR_max, f0, margin=1.05)
 
     imbalance_figure = {
         "title": f"GHI forecast error and Imbalances on {yesterday_start_utc.strftime('%Y-%m-%d')}",
@@ -1226,8 +1240,8 @@ def run_flat_report_csv_workflow():
         "xLabel": "Datetime UTC",
         "yLabel": "GHI forecast error CH",
         "y2Label": "Imbalances [MW]",
-        "yRange": [clean_float(yL_min - yL_pad), clean_float(yL_max + yL_pad)],
-        "y2Range": [clean_float(yR_min - yR_pad), clean_float(yR_max + yR_pad)],
+        "yRange": [clean_float(yL_min), clean_float(yL_max)],
+        "y2Range": [clean_float(yR_min), clean_float(yR_max)],
         "traces": imbalance_traces,
     }
 
@@ -1533,11 +1547,11 @@ else:
         ghi_threshold=feature_info["ghi_threshold"],
         figsize=FIGSIZE,
         horizon_colors=feature_info["horizon_colors"],
-        use_rank_features=True,
-        nonnegative_weights=True,
+        use_rank_features=USE_RANK_FEATURES,
+        nonnegative_weights=NONNEGATIVE_WEIGHTS,
         verbose=True,
-        top_risk_penalty_weight=0.5,
-        top_quantile=0.9,
+        top_risk_penalty_weight=TOP_RISK_PENALTY_WEIGHT,
+        top_quantile=TOP_QUANTILE,
     )
 
     feature_cols_hist = fit_result["feature_cols"]
@@ -1841,11 +1855,11 @@ else:
         ghi_threshold=feature_info_pred["ghi_threshold"],
         figsize=FIGSIZE,
         horizon_colors=feature_info_pred["horizon_colors"],
-        use_rank_features=True,
-        nonnegative_weights=True,
+        use_rank_features=USE_RANK_FEATURES,
+        nonnegative_weights=NONNEGATIVE_WEIGHTS,
         verbose=True,
-        top_risk_penalty_weight=0.5,
-        top_quantile=0.9,
+        top_risk_penalty_weight=TOP_RISK_PENALTY_WEIGHT,
+        top_quantile=TOP_QUANTILE,
     )
 
     df_features_yesterday_pred, _ = build_risk_feature_dataframe(

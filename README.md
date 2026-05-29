@@ -17,7 +17,6 @@ Each scheduled run does this:
 6. Runs `GHI_forecast_risk_plot_html.py` twice:
    - one report with scatterplots
    - one report without scatterplots
-   An example report can be found here: https://patrik-t-projects.github.io/ghi-forecast-risk-pi/GHI_forecast_risk_example.html
 7. Sends both HTML reports in one email.
 
 The scheduler runs at `06:00`, `09:00`, and `12:00` Europe/Zurich time. A failed slot is retried every 30 seconds until it succeeds.
@@ -120,6 +119,17 @@ Required values:
 - `DOWNLOADS_DIR` - folder containing Swissgrid download files.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` - SMTP settings.
 - `EMAIL_FROM`, `EMAIL_TO` - report sender and recipient.
+
+Shared risk-model settings:
+
+- `RISK_WINDOW` - local risk-score window for q95 error-band lookup.
+- `QUANTILE` - quantile used for the forecast-error band.
+- `MIN_SAMPLES` - minimum samples needed inside a risk window.
+- `GHI_THRESHOLD` - GHI threshold passed to risk fitting.
+- `TOP_RISK_PENALTY_WEIGHT` - weight for the top-risk hit-rate objective.
+- `TOP_QUANTILE` - top-risk cutoff used by the optimization objective.
+- `USE_RANK_FEATURES` - whether features are ranked before fitting.
+- `NONNEGATIVE_WEIGHTS` - whether fitted feature weights are constrained to be nonnegative.
 
 Use `config_example.py` as the public, non-sensitive template.
 

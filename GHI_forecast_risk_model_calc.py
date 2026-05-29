@@ -1,16 +1,29 @@
 import numpy as np
 import pandas as pd
 
-from config import DATA_DIR, DOWNLOADS_DIR, REPORTS_DIR
-from GHI_forecast_risk_functions import compute_future_quantile_error_band, fit_risk_score_from_features
+from config import (
+    DATA_DIR,
+    DOWNLOADS_DIR,
+    REPORTS_DIR,
+    GHI_THRESHOLD,
+    MIN_SAMPLES,
+    NONNEGATIVE_WEIGHTS,
+    QUANTILE,
+    RISK_WINDOW,
+    TOP_QUANTILE,
+    TOP_RISK_PENALTY_WEIGHT,
+    USE_RANK_FEATURES,
+)
+from GHI_forecast_risk_functions import (
+    compute_future_quantile_error_band,
+    fit_risk_score_from_features,
+    load_swissgrid_control_area_balance,
+)
 
 
 MODEL = "ICON1"
 HIST_START_DATE = "2026-03-21"
-RISK_WINDOW = 0.1
-QUANTILE = 0.95
-MIN_SAMPLES = 5
-GHI_THRESHOLD = 0
+RECALCULATE_ALL = 0
 
 OUTPUT_PATH = REPORTS_DIR / "GHI_forecast_risk_report_data.csv"
 
@@ -127,20 +140,8 @@ def load_raw_data():
         if icon1_col in raw.columns and icon2_col in raw.columns:
             raw[icon1_col] = raw[icon1_col].combine_first(raw[icon2_col])
 
-    swissgrid_path = DOWNLOADS_DIR / "control-area-balance-2026.csv"
-
-    if swissgrid_path.exists():
-        df_imbalance = pd.read_csv(swissgrid_path, sep=";", encoding="utf-8-sig")
-
-        if {"Date Time [UTC]", "Total System Imbalance"}.issubset(df_imbalance.columns):
-            df_imbalance = df_imbalance[["Date Time [UTC]", "Total System Imbalance"]].copy()
-            df_imbalance["Datetime UTC"] = pd.to_datetime(
-                df_imbalance["Date Time [UTC]"],
-                dayfirst=True,
-                utc=True,
-            )
-            df_imbalance = df_imbalance.drop(columns="Date Time [UTC]")
-            raw = raw.merge(df_imbalance, on="Datetime UTC", how="left")
+    df_imbalance = load_swissgrid_control_area_balance(DOWNLOADS_DIR, year=2026)
+    raw = raw.merge(df_imbalance, on="Datetime UTC", how="left")
 
     if "Total System Imbalance" not in raw.columns:
         raw["Total System Imbalance"] = np.nan
@@ -232,11 +233,11 @@ def fit_model(df_features):
         end_date=str(df_features["Datetime UTC"].max().date()),
         ghi_threshold=GHI_THRESHOLD,
         figsize=(10, 5),
-        use_rank_features=True,
-        nonnegative_weights=True,
+        use_rank_features=USE_RANK_FEATURES,
+        nonnegative_weights=NONNEGATIVE_WEIGHTS,
         verbose=False,
-        top_risk_penalty_weight=0.5,
-        top_quantile=0.9,
+        top_risk_penalty_weight=TOP_RISK_PENALTY_WEIGHT,
+        top_quantile=TOP_QUANTILE,
     )
 
 
@@ -280,6 +281,58 @@ def append_output(rows):
     combined.to_csv(OUTPUT_PATH, index=False)
 
     return combined
+
+
+def day_output_is_complete(raw_day, existing_day, today_start_utc):
+    if existing_day is None or existing_day.empty:
+        return False
+
+    day_start = raw_day["Datetime UTC"].dt.floor("D").iloc[0]
+
+    if day_start >= today_start_utc:
+        return False
+
+    raw_times = set(raw_day["Datetime UTC"])
+    existing_times = set(existing_day["Datetime UTC"])
+
+    if not raw_times.issubset(existing_times):
+        return False
+
+    existing_indexed = existing_day.drop_duplicates(subset=["Datetime UTC"], keep="last").set_index("Datetime UTC")
+    feature_times = set(raw_day.dropna(subset=FEATURE_COLS)["Datetime UTC"])
+
+    if feature_times:
+        feature_existing = existing_indexed.reindex(sorted(feature_times))
+
+        if feature_existing[PREDICTED_RISK_COL].isna().any():
+            return False
+
+        if feature_existing["q95_error_band"].isna().any():
+            return False
+
+    actual_times = set(raw_day.dropna(subset=[ERROR_COL] + FEATURE_COLS)["Datetime UTC"])
+
+    if actual_times:
+        actual_existing = existing_indexed.reindex(sorted(actual_times))
+
+        if actual_existing[FITTED_RISK_COL].isna().any():
+            return False
+
+        if existing_day["predicted_kendall_tau_percent_day"].isna().all():
+            return False
+
+        if existing_day["fitted_kendall_tau_percent_including_day"].isna().all():
+            return False
+
+    imbalance_times = set(raw_day.dropna(subset=["Total System Imbalance"])["Datetime UTC"])
+
+    if imbalance_times:
+        imbalance_existing = existing_indexed.reindex(sorted(imbalance_times))
+
+        if imbalance_existing["Total System Imbalance"].isna().any():
+            return False
+
+    return True
 
 
 def rows_for_day(raw, target_day):
@@ -407,6 +460,10 @@ def main():
 
     existing_by_day = {}
 
+    if RECALCULATE_ALL:
+        print("RECALCULATE_ALL = 1: recalculating all available dates.")
+        existing = pd.DataFrame()
+
     if not existing.empty:
         existing_by_day = {
             day: group.copy()
@@ -414,6 +471,7 @@ def main():
         }
 
     target_days = raw["Datetime UTC"].dt.floor("D").drop_duplicates().sort_values()
+    today_start_utc = pd.Timestamp.now(tz="UTC").normalize()
 
     all_rows = []
 
@@ -422,29 +480,8 @@ def main():
 
         raw_day = raw[raw["Datetime UTC"].dt.floor("D").dt.strftime("%Y-%m-%d") == day_key]
         existing_day = existing_by_day.get(day_key)
-        raw_day_has_actual = raw_day[ERROR_COL].notna().any()
-        existing_day_is_complete = False
 
-        if existing_day is not None and not existing_day.empty:
-            has_prediction = existing_day[PREDICTED_RISK_COL].notna().any()
-            has_q95 = existing_day["q95_error_band"].notna().any()
-            has_actual_outputs = (
-                existing_day[ERROR_COL].notna().any()
-                and existing_day[FITTED_RISK_COL].notna().any()
-                and existing_day["predicted_kendall_tau_percent_day"].notna().any()
-                and existing_day["fitted_kendall_tau_percent_including_day"].notna().any()
-            )
-            has_clean_future_outputs = (
-                existing_day[ERROR_COL].isna().all()
-                and existing_day[FITTED_RISK_COL].isna().all()
-                and existing_day["predicted_kendall_tau_percent_day"].isna().all()
-                and existing_day["fitted_kendall_tau_percent_including_day"].isna().all()
-            )
-            existing_day_is_complete = has_prediction and has_q95 and (
-                has_actual_outputs if raw_day_has_actual else has_clean_future_outputs
-            )
-
-        if existing_day_is_complete:
+        if day_output_is_complete(raw_day, existing_day, today_start_utc):
             continue
 
         try:

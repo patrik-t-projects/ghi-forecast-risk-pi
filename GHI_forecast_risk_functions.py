@@ -1,6 +1,51 @@
 ﻿from scipy.optimize import differential_evolution
 import numpy as np
 import pandas as pd
+import requests
+from config import (
+    GHI_THRESHOLD,
+    MIN_SAMPLES,
+    NONNEGATIVE_WEIGHTS,
+    QUANTILE,
+    RISK_WINDOW,
+    TOP_QUANTILE,
+    TOP_RISK_PENALTY_WEIGHT,
+    USE_RANK_FEATURES,
+)
+
+
+def load_swissgrid_control_area_balance(downloads_dir, year=2026):
+    url = f"https://www.swissgrid.ch/dam/dataimport/control-area-balance/control-area-balance-{year}.csv"
+    swissgrid_path = downloads_dir / f"control-area-balance-{year}.csv"
+
+    try:
+        print(f"Downloading latest Swissgrid control-area balance file to:\n{swissgrid_path}")
+
+        response = requests.get(url, timeout=60)
+        response.raise_for_status()
+        swissgrid_path.write_bytes(response.content)
+
+        print("Swissgrid file updated successfully.")
+
+    except requests.RequestException as e:
+        print(f"Could not download latest Swissgrid file: {e}")
+
+        if not swissgrid_path.exists():
+            raise FileNotFoundError("Swissgrid file could not be downloaded and no local fallback file exists.")
+
+        print(f"Using existing local fallback file:\n{swissgrid_path}")
+
+    print(f"Loading Swissgrid file:\n{swissgrid_path}")
+
+    df_imbalance = pd.read_csv(swissgrid_path, sep=";", encoding="utf-8-sig")
+    df_imbalance = df_imbalance[["Date Time [UTC]", "Total System Imbalance"]].copy()
+    df_imbalance["Datetime UTC"] = pd.to_datetime(
+        df_imbalance["Date Time [UTC]"],
+        dayfirst=True,
+        utc=True,
+    )
+
+    return df_imbalance.drop(columns="Date Time [UTC]")
 
 
 def fit_risk_score(
@@ -8,13 +53,13 @@ def fit_risk_score(
     feature_cols,
     target_error_cols,
     output_col="fitted risk score",
-    use_rank_features=True,
-    nonnegative_weights=True,
+    use_rank_features=USE_RANK_FEATURES,
+    nonnegative_weights=NONNEGATIVE_WEIGHTS,
     verbose=True,
     random_state=42,
     maxiter=300,
-    top_risk_penalty_weight=0.5,
-    top_quantile=0.90,
+    top_risk_penalty_weight=TOP_RISK_PENALTY_WEIGHT,
+    top_quantile=TOP_QUANTILE,
 ):
     """
     Fit a forecast-risk score by directly maximizing a rank-based objective.
@@ -318,14 +363,14 @@ def fit_risk_score_from_features(
     model="ICON1",
     start_date="2026-03-21",
     end_date="2026-05-08",
-    ghi_threshold=0,
+    ghi_threshold=GHI_THRESHOLD,
     figsize=(10, 5),
     horizon_colors=None,
-    use_rank_features=True,
-    nonnegative_weights=True,
+    use_rank_features=USE_RANK_FEATURES,
+    nonnegative_weights=NONNEGATIVE_WEIGHTS,
     verbose=True,
-    top_risk_penalty_weight=0.5,
-    top_quantile=0.9,
+    top_risk_penalty_weight=TOP_RISK_PENALTY_WEIGHT,
+    top_quantile=TOP_QUANTILE,
 ):
     """
     Fits the risk score model using an already prepared df_features.
@@ -431,9 +476,9 @@ def compute_future_quantile_error_band(
     df_features_future,
     fit_result,
     error_col,
-    risk_window=0.1,
-    quantile=0.95,
-    min_samples=5,
+    risk_window=RISK_WINDOW,
+    quantile=QUANTILE,
+    min_samples=MIN_SAMPLES,
     smooth=True,
     enforce_monotonic=True,
 ):
